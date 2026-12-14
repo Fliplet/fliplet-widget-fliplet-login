@@ -37,7 +37,7 @@ const _ = {
   isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b)
 };
 
-function load({ stateToken = 'state-1' } = {}) {
+function load({ stateToken = 'state-1', userError = null, navigateError = null } = {}) {
   const opened = [];
   const userResponse = { user: { id: 1, userRoleId: 2 }, mustChangePassword: false };
 
@@ -61,7 +61,7 @@ function load({ stateToken = 'state-1' } = {}) {
           return Promise.resolve({ organizations: [] });
         }
 
-        return Promise.resolve(userResponse);
+        return userError ? Promise.reject(userError) : Promise.resolve(userResponse);
       }
     },
     Navigate: {
@@ -76,7 +76,7 @@ function load({ stateToken = 'state-1' } = {}) {
 
         opened.push({ options, browser });
 
-        return Promise.resolve(browser);
+        return navigateError ? Promise.reject(navigateError) : Promise.resolve(browser);
       }
     },
     Cache: { get: () => {}, remove: () => {}, set: () => {} },
@@ -156,4 +156,48 @@ test('closes the browser on the auth_token fallback too', async() => {
 
   options.onLoadStop({ url: API_URL + 'v1/auth/interactive-logout' });
   assert.strictEqual(browser.closed, 1);
+});
+
+test('does not open setup when only the name is missing', async() => {
+  const loaded = load();
+
+  await loaded.Login.validateAccount({
+    data: { user: { id: 1, userRoleId: 2 }, mustUpdateProfile: true, mustChangePassword: false }
+  });
+
+  assert.strictEqual(loaded.opened.length, 0);
+});
+
+test('opens setup once when the name is missing and the password must change', async() => {
+  const loaded = load();
+
+  loaded.Login.validateAccount({
+    data: { user: { id: 1, userRoleId: 2 }, mustUpdateProfile: true, mustChangePassword: true }
+  });
+  await tick();
+
+  assert.strictEqual(loaded.opened.length, 1);
+});
+
+test('a failure after setup does not open a second setup browser', async() => {
+  const userError = new Error('user request failed');
+  const loaded = load({ userError });
+  const { done, options } = await openSetup(loaded);
+
+  options.onLoadStop({ url: API_URL + 'v1/auth/interactive-logout' });
+  options.onclose();
+
+  await assert.rejects(done, userError);
+  assert.strictEqual(loaded.opened.length, 1, 'no auth_token fallback browser');
+});
+
+test('rejects and restores the share setting when the browser fails to open', async() => {
+  const navigateError = new Error('blocked');
+  const loaded = load({ navigateError });
+
+  await assert.rejects(loaded.Login.validateAccount({
+    data: { user: { id: 1, userRoleId: 2 }, mustChangePassword: true }
+  }), navigateError);
+  assert.strictEqual(loaded.opened.length, 1, 'no auth_token fallback browser');
+  assert.strictEqual(loaded.Fliplet.Navigate.defaults.disableShare, false);
 });

@@ -262,6 +262,9 @@
           if (setupComplete) {
             closeBrowser();
           }
+        }, function(err) {
+          Fliplet.Navigate.defaults.disableShare = defaultShare;
+          reject(err);
         });
       });
     }
@@ -288,12 +291,15 @@
             'Auth-token': storage.auth_token
           }
         }).then(function(response) {
-          return openAccountSetup(apiUrl + 'v1/auth/redirect?state=' + response.state + '&utm_source=com.fliplet.login', defaultShare);
-        }).catch(function(err) {
+          return 'state=' + response.state;
+        }, function(err) {
+          // Only a failed state token request falls back to auth_token. A failure
+          // after setup must not open a second setup browser.
           console.error('[Fliplet.Login] Failed to obtain state token', err);
-          Fliplet.Navigate.defaults.disableShare = defaultShare;
 
-          return openAccountSetup(apiUrl + 'v1/auth/redirect?auth_token=' + storage.auth_token + '&utm_source=com.fliplet.login', defaultShare);
+          return 'auth_token=' + storage.auth_token;
+        }).then(function(query) {
+          return openAccountSetup(apiUrl + 'v1/auth/redirect?' + query + '&utm_source=com.fliplet.login', defaultShare);
         });
       });
     }
