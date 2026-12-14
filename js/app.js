@@ -155,11 +155,22 @@
       });
     }
 
+    /**
+     * Whether the user is an admin of the organization they are signed in to
+     * @param {Object} data - User data
+     * @returns {Boolean} TRUE if the user is an admin of the session's organization
+     */
     function isOrganizationAdmin(data) {
-      return !!_.find(data.userOrganizations, {
-        organizationUser: {
-          organizationRoleId: ORG_ADMIN_ROLE_ID
-        }
+      var organizationId = _.get(data, 'session.organizationId');
+
+      // PS-2415: Studio only asks for the terms when the user is an admin of the
+      // current organization, so an admin of another one would get an empty setup
+      // page and the browser would reopen it in a loop. Organization ids repeat
+      // across regions, so match the region too. Without a session organization,
+      // count any organization so setup is never skipped.
+      return !!_.find(data.userOrganizations, function(organization) {
+        return _.get(organization, 'organizationUser.organizationRoleId') === ORG_ADMIN_ROLE_ID
+          && (!organizationId || (organization.id === organizationId && organization.region === data.region));
       });
     }
 

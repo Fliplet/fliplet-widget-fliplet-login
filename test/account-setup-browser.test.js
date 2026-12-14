@@ -20,6 +20,17 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../js/app.js'), 'utf8');
 const API_URL = 'https://api.fliplet.test/';
 
+// _.find's object shorthand: every key in the source matches, nested objects partially
+function matches(obj, source) {
+  return Object.keys(source).every((key) => {
+    const value = source[key];
+
+    return value !== null && typeof value === 'object'
+      ? obj !== null && typeof obj === 'object' && matches(obj[key], value)
+      : !!obj && obj[key] === value;
+  });
+}
+
 // The few lodash helpers js/app.js uses
 const _ = {
   get(obj, keyPath, fallback) {
@@ -33,7 +44,7 @@ const _ = {
     return obj;
   },
   keys: (obj) => Object.keys(obj || {}),
-  find: (list, fn) => (list || []).find(typeof fn === 'function' ? fn : () => false),
+  find: (list, fn) => (list || []).find(typeof fn === 'function' ? fn : (item) => matches(item, fn)),
   isEqual: (a, b) => JSON.stringify(a) === JSON.stringify(b)
 };
 
@@ -200,4 +211,55 @@ test('rejects and restores the share setting when the browser fails to open', as
   }), navigateError);
   assert.strictEqual(loaded.opened.length, 1, 'no auth_token fallback browser');
   assert.strictEqual(loaded.Fliplet.Navigate.defaults.disableShare, false);
+});
+
+// PS-2415: the terms only need a setup step for an admin of the session's organization
+function termsData(userOrganizations, session = { organizationId: 5 }) {
+  return {
+    user: { id: 1, userRoleId: 2 },
+    mustChangePassword: false,
+    mustReviewAgreements: ['tos'],
+    session,
+    region: 'eu',
+    userOrganizations
+  };
+}
+
+const admin = (id, region) => ({ id, region, organizationUser: { organizationRoleId: 1 } });
+const member = (id, region) => ({ id, region, organizationUser: { organizationRoleId: 2 } });
+
+test('opens setup for the terms when the user is an admin of the current organization', async() => {
+  const loaded = load();
+
+  loaded.Login.validateAccount({ data: termsData([member(9, 'eu'), admin(5, 'eu')]) });
+  await tick();
+
+  assert.strictEqual(loaded.opened.length, 1);
+});
+
+test('does not open setup for the terms when the user is an admin of another organization only', async() => {
+  const loaded = load();
+
+  loaded.Login.validateAccount({ data: termsData([admin(9, 'eu'), member(5, 'eu')]) });
+  await tick();
+
+  assert.strictEqual(loaded.opened.length, 0);
+});
+
+test('does not count an admin role in a same-id organization in another region', async() => {
+  const loaded = load();
+
+  loaded.Login.validateAccount({ data: termsData([admin(5, 'us'), member(5, 'eu')]) });
+  await tick();
+
+  assert.strictEqual(loaded.opened.length, 0);
+});
+
+test('counts any organization when the session has no organization', async() => {
+  const loaded = load();
+
+  loaded.Login.validateAccount({ data: termsData([admin(9, 'us'), member(5, 'eu')], {}) });
+  await tick();
+
+  assert.strictEqual(loaded.opened.length, 1);
 });
