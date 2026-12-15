@@ -155,11 +155,22 @@
       });
     }
 
+    /**
+     * Whether the user is an admin of the organization they are signed in to
+     * @param {Object} data - User data
+     * @returns {Boolean} TRUE if the user is an admin of the session's organization
+     */
     function isOrganizationAdmin(data) {
-      return !!_.find(data.userOrganizations, {
-        organizationUser: {
-          organizationRoleId: ORG_ADMIN_ROLE_ID
-        }
+      var organizationId = _.get(data, 'session.organizationId');
+
+      // PS-2415: Studio only asks for the terms when the user is an admin of the
+      // current organization, so an admin of another one would get an empty setup
+      // page and the browser would reopen it in a loop. Organization ids repeat
+      // across regions, so match the region too. Without a session organization,
+      // count any organization so setup is never skipped.
+      return !!_.find(data.userOrganizations, function(organization) {
+        return _.get(organization, 'organizationUser.organizationRoleId') === ORG_ADMIN_ROLE_ID
+          && (!organizationId || (organization.id === organizationId && organization.region === data.region));
       });
     }
 
@@ -194,10 +205,78 @@
           ? apiVerdict
           : !userIsLinkedToSso && _.get(data, 'policy.password.mustBeChanged');
 
+        // PS-2415: name is optional in Studio (DEV-1090), so it's not a setup step
         return mustLinkTwoFactor
-          || data.mustUpdateProfile
           || hasAgreementsToReview
           || passwordMustBeChanged;
+      });
+    }
+
+    /**
+     * Whether the in-app browser has reached the page account setup ends on
+     * @param {String} url - URL loaded in the in-app browser
+     * @returns {Boolean} TRUE if the URL is the API's interactive logout page
+     */
+    function isAccountSetupCompleteUrl(url) {
+      try {
+        return /\/v1\/auth\/interactive-logout\/?$/.test(new URL(url).pathname);
+      } catch (err) {
+        return false;
+      }
+    }
+
+    /**
+     * Opens the account setup page in an in-app browser
+     * @param {String} url - Account setup URL
+     * @param {Boolean} defaultShare - Share setting to restore once the browser is open
+     * @returns {Promise} Promise is resolved when the browser is closed and the account is validated again
+     */
+    function openAccountSetup(url, defaultShare) {
+      var browser;
+      var setupComplete = false;
+
+      function closeBrowser() {
+        if (!browser || typeof browser.close !== 'function') {
+          return;
+        }
+
+        try {
+          browser.close();
+        } catch (err) {
+          console.warn('[Fliplet.Login] Failed to close account setup browser', err);
+        }
+      }
+
+      return new Promise(function(resolve, reject) {
+        Fliplet.Navigate.url({
+          url: url,
+          inAppBrowser: true,
+          // PS-2415: the setup-complete page relies on window.close(), which the
+          // Android in-app browser ignores, so the user had to press Back through
+          // Studio's setup pages. Close the browser from here once that page has
+          // loaded, by which point it has cleared the browser's session.
+          onLoadStop: function(event) {
+            if (!event || !isAccountSetupCompleteUrl(event.url)) {
+              return;
+            }
+
+            setupComplete = true;
+            closeBrowser();
+          },
+          onclose: function() {
+            validateAccount().then(resolve).catch(reject);
+          }
+        }).then(function(result) {
+          browser = result;
+          Fliplet.Navigate.defaults.disableShare = defaultShare;
+
+          if (setupComplete) {
+            closeBrowser();
+          }
+        }, function(err) {
+          Fliplet.Navigate.defaults.disableShare = defaultShare;
+          reject(err);
+        });
       });
     }
 
@@ -210,6 +289,7 @@
         storage = storage || {};
 
         var defaultShare = Fliplet.Navigate.defaults.disableShare;
+        var apiUrl = Fliplet.Env.get('primaryApiUrl') || Fliplet.Env.get('apiUrl');
 
         Fliplet.Navigate.defaults.disableShare = true;
 
@@ -222,31 +302,15 @@
             'Auth-token': storage.auth_token
           }
         }).then(function(response) {
-          return new Promise(function(resolve, reject) {
-            Fliplet.Navigate.url({
-              url: (Fliplet.Env.get('primaryApiUrl') || Fliplet.Env.get('apiUrl')) + 'v1/auth/redirect?state=' + response.state + '&utm_source=com.fliplet.login',
-              inAppBrowser: true,
-              onclose: function() {
-                validateAccount().then(resolve).catch(reject);
-              }
-            }).then(function() {
-              Fliplet.Navigate.defaults.disableShare = defaultShare;
-            });
-          });
-        }).catch(function(err) {
+          return 'state=' + response.state;
+        }, function(err) {
+          // Only a failed state token request falls back to auth_token. A failure
+          // after setup must not open a second setup browser.
           console.error('[Fliplet.Login] Failed to obtain state token', err);
-          Fliplet.Navigate.defaults.disableShare = defaultShare;
-          return new Promise(function(resolve, reject) {
-            Fliplet.Navigate.url({
-              url: (Fliplet.Env.get('primaryApiUrl') || Fliplet.Env.get('apiUrl')) + 'v1/auth/redirect?auth_token=' + storage.auth_token + '&utm_source=com.fliplet.login',
-              inAppBrowser: true,
-              onclose: function() {
-                validateAccount().then(resolve).catch(reject);
-              }
-            }).then(function() {
-              Fliplet.Navigate.defaults.disableShare = defaultShare;
-            });
-          });
+
+          return 'auth_token=' + storage.auth_token;
+        }).then(function(query) {
+          return openAccountSetup(apiUrl + 'v1/auth/redirect?' + query + '&utm_source=com.fliplet.login', defaultShare);
         });
       });
     }
